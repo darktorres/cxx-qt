@@ -8,6 +8,24 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Escapes text for an XML attribute value or element text. The `.qrc` file is XML, so `&`, `<` and `>` (and both quotes,
+/// for an attribute) are written as entities; Rust's `escape_default` writes Rust escapes, which the XML parser reads as
+/// text, so a path with a `&` or a `<` made the resource file invalid (photo-gallery, RV-0960).
+fn xml_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 /// An individial `<file>` line within a [QResource]
 #[derive(Debug, Clone)]
 pub struct QResourceFile {
@@ -47,7 +65,7 @@ impl QResourceFile {
         let alias = self
             .alias
             .unwrap_or_else(|| self.path.to_string_lossy().to_string());
-        let alias = alias.escape_default();
+        let alias = xml_escape(&alias);
         #[cfg(test)]
         let path = &self.path;
         #[cfg(not(test))]
@@ -55,7 +73,7 @@ impl QResourceFile {
         writeln!(
             writer,
             "    <file alias=\"{alias}\">{path}</file>",
-            path = path.display()
+            path = xml_escape(&path.display().to_string())
         )
     }
 }
@@ -129,11 +147,11 @@ impl QResource {
     fn write(self, writer: &mut impl io::Write) -> io::Result<()> {
         let language = self
             .language
-            .map(|language| format!(" language=\"{}\"", language.escape_default()))
+            .map(|language| format!(" language=\"{}\"", xml_escape(&language)))
             .unwrap_or_default();
         let prefix = self
             .prefix
-            .map(|prefix| format!(" prefix=\"{}\"", prefix.escape_default()))
+            .map(|prefix| format!(" prefix=\"{}\"", xml_escape(&prefix)))
             .unwrap_or_default();
 
         writeln!(writer, "  <qresource{language}{prefix}>")?;
@@ -216,6 +234,29 @@ mod test {
         assert_eq!(
             String::from_utf8(result).unwrap(),
             "    <file alias=\"alias\">path</file>\n"
+        );
+    }
+
+    #[test]
+    fn markup_characters_are_escaped_in_attributes_and_text() {
+        let mut result = Vec::new();
+        QResourceFile::new("a&b<c>.qml")
+            .alias("x\"y&z")
+            .write(&mut result)
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(result).unwrap(),
+            "    <file alias=\"x&quot;y&amp;z\">a&amp;b&lt;c&gt;.qml</file>\n"
+        );
+        let mut result = Vec::new();
+        QResource::new()
+            .language("a&b")
+            .prefix("<p>")
+            .write(&mut result)
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(result).unwrap(),
+            "  <qresource language=\"a&amp;b\" prefix=\"&lt;p&gt;\">\n  </qresource>\n"
         );
     }
 
