@@ -39,7 +39,7 @@ pub use qt_build_utils::{QResource, QResources};
 use quote::ToTokens;
 use std::fs::OpenOptions;
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashSet},
     env,
     fs::File,
     io::Write,
@@ -367,7 +367,7 @@ pub struct CxxQtBuilder {
     qrc_files: Vec<PathBuf>,
     qrc_resources: Vec<QResources>,
     init_files: Vec<qt_build_utils::Initializer>,
-    qt_modules: HashSet<String>,
+    qt_modules: BTreeSet<String>,
     qml_module: Option<QmlModule>,
     cc_builder: cc::Build,
     include_prefix: String,
@@ -380,7 +380,9 @@ pub struct CxxQtBuilder {
 impl CxxQtBuilder {
     /// Create a new builder
     pub fn new() -> Self {
-        let mut qt_modules = HashSet::new();
+        // A BTreeSet, not a HashSet: the module order sets the include path order, which
+        // reaches every compile's arguments and memo key, so it must not change per process.
+        let mut qt_modules = BTreeSet::new();
 
         // Add any Qt modules from CMake
         if let Some(modules) = qt_modules_import() {
@@ -1253,7 +1255,7 @@ extern "C" bool {init_fun}() {{
             .collect()
     }
 
-    fn qt_modules(&self, dependencies: &[Dependency]) -> HashSet<String> {
+    fn qt_modules(&self, dependencies: &[Dependency]) -> BTreeSet<String> {
         let mut qt_modules = self.qt_modules.clone();
         for dependency in dependencies {
             qt_modules.extend(dependency.manifest.qt_modules.iter().cloned());
