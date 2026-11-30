@@ -96,7 +96,8 @@ impl Interface {
         let manifest_path = dir::crate_target().join("manifest.json");
         let manifest_json = serde_json::to_string_pretty(&self.manifest)
             .expect("Failed to convert Manifest to JSON!");
-        std::fs::write(&manifest_path, manifest_json).expect("Failed to write manifest.json!");
+        crate::utils::write_if_changed(&manifest_path, manifest_json)
+            .expect("Failed to write manifest.json!");
         println!(
             "cargo::metadata=CXX_QT_MANIFEST_PATH={}",
             manifest_path.display()

@@ -274,7 +274,7 @@ fn generate_cxxqt_cpp_files(
 ) -> Vec<GeneratedCppFilePaths> {
     let cxx_qt_dir = dir::gen();
     std::fs::create_dir_all(&cxx_qt_dir).expect("Failed to create cxx-qt-gen directory!");
-    std::fs::write(cxx_qt_dir.join("include-prefix.txt"), include_prefix).expect("");
+    utils::write_if_changed(&cxx_qt_dir.join("include-prefix.txt"), include_prefix).expect("");
 
     let header_dir = header_dir.as_ref().join(include_prefix);
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
@@ -714,7 +714,7 @@ impl CxxQtBuilder {
         // Wrap the File in a block scope so the file is closed before the compiler is run.
         // Otherwise MSVC fails to open cxx.h because the process for this build script already has it open.
         {
-            std::fs::write(h_path, cxx_gen::HEADER).expect("Failed to write cxx.h");
+            utils::write_if_changed(&h_path, cxx_gen::HEADER).expect("Failed to write cxx.h");
         }
     }
 
@@ -928,7 +928,7 @@ impl CxxQtBuilder {
 
             // Inject CXX-Qt builtin meta types
             let builtins_path = dir::out().join("builtins.h");
-            std::fs::write(&builtins_path, include_str!("../cpp/builtins.h"))
+            utils::write_if_changed(&builtins_path, include_str!("../cpp/builtins.h"))
                 .expect("Failed to write builtins.h");
             qml_metatypes_json.push(
                 qtbuild
@@ -1136,7 +1136,7 @@ extern "C" bool {init_fun}() {{
             calls = calls.join("\n"),
         );
         let init_function_path = dir::initializers(key).join("public-initializer.cpp");
-        std::fs::write(&init_function_path, init_function)
+        utils::write_if_changed(&init_function_path, init_function)
             .expect("Failed to write public initializer file!");
 
         qt_build_utils::Initializer {
@@ -1186,7 +1186,7 @@ extern "C" bool {init_fun}() {{
         );
 
         let init_file = dir::initializers(key).join("call-initializers.cpp");
-        std::fs::write(&init_file, init_call).expect("Could not write initializers call file!");
+        utils::write_if_changed(&init_file, init_call).expect("Could not write initializers call file!");
 
         // Export the object file if requested, but always try to link the initializer in with whole-archive.
         //

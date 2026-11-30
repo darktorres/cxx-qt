@@ -9,6 +9,51 @@
 
 use std::{ffi::OsStr, fs, path::Path};
 
+/// Writes `contents` to `path` only when the file does not already hold exactly these bytes.
+///
+/// A rewrite of identical bytes still moves the file's modification time. Build-cache tools that
+/// key a compile on its inputs' times then see an input written during the build, and refuse to
+/// cache the object. Leaving an unchanged file alone keeps its time.
+pub(crate) fn write_if_changed(path: &Path, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
+    let contents = contents.as_ref();
+    if fs::read(path).is_ok_and(|existing| existing == contents) {
+        return Ok(());
+    }
+    fs::write(path, contents)
+}
+
+#[cfg(test)]
+mod write_if_changed_tests {
+    use super::write_if_changed;
+    use std::{fs, time::Duration};
+
+    #[test]
+    fn identical_contents_keep_the_modification_time() {
+        let dir = std::env::temp_dir().join(format!(
+            "cxx-qt-write-if-changed-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("generated.h");
+
+        write_if_changed(&path, "first").unwrap();
+        let first = fs::metadata(&path).unwrap().modified().unwrap();
+
+        std::thread::sleep(Duration::from_millis(50));
+        write_if_changed(&path, "first").unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), first);
+
+        write_if_changed(&path, "second").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "second");
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
 pub(crate) fn best_effort_copy_headers(
     src: &Path,
     dst: &Path,
