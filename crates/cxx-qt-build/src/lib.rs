@@ -779,24 +779,27 @@ impl CxxQtBuilder {
     /// Returns the list of Moc products. Especially the qml_metatypes.json files are needed for
     /// the QML module generation later
     fn moc_cpp_files(&mut self, qtbuild: &mut qt_build_utils::QtBuild) -> Vec<MocProducts> {
-        self.cpp_files.iter().filter(|file| file.enable_moc).map(|CppFile {
+        // The arguments of every file are set up in order first. The moc runs (separate processes that do not depend
+        // on each other, and never read `cc_builder`) then overlap. Each file's include directories and source are added
+        // to `cc_builder` afterwards, in the original order: its QML directory, then the moc folder, then the source.
+        let mut jobs = Vec::new();
+        for CppFile {
             path,
             moc_arguments,
             enable_moc: _,
-            compile: _
-        }|
+            compile: _,
+        } in self.cpp_files.iter().filter(|file| file.enable_moc)
         {
             let mut moc_arguments = moc_arguments.clone();
             // Ensure that header root is in the include path of moc
             // otherwise it cannot read the .cxx.h paths
             moc_arguments = moc_arguments.include_path(dir::header_root());
 
+            // Ensure that the generated QObject header is in the include path
+            // so that qmltyperegistar can include them later
+            let mut qml_dir = None;
             if let Some(qml_module) = &self.qml_module {
-                // Ensure that the generated QObject header is in the include path
-                // so that qmltyperegistar can include them later
-                if let Some(dir) = path.parent() {
-                    self.cc_builder.include(dir);
-                }
+                qml_dir = path.parent().map(Path::to_path_buf);
 
                 if let Some(uri) = moc_arguments.get_uri() {
                     if *uri != qml_module.uri {
@@ -808,15 +811,29 @@ impl CxxQtBuilder {
                 }
                 moc_arguments = moc_arguments.uri(qml_module.uri.clone());
             }
-            let moc_products = qtbuild.moc().compile(path, moc_arguments);
-            // Include the moc folder
-            if let Some(dir) = moc_products.cpp.parent() {
-                self.cc_builder.include(dir);
-            }
-            self.cc_builder.file(moc_products.cpp.clone());
-            moc_products
-        })
-        .collect()
+            jobs.push((path.clone(), moc_arguments, qml_dir));
+        }
+
+        // One tool for every file: its `--help` check runs once.
+        let moc = qtbuild.moc();
+        let products = qt_build_utils::parallel_map(&jobs, |(path, moc_arguments, _)| {
+            moc.compile(path, moc_arguments.clone())
+        });
+        products
+            .into_iter()
+            .zip(&jobs)
+            .map(|(moc_products, (_, _, qml_dir))| {
+                if let Some(dir) = qml_dir {
+                    self.cc_builder.include(dir);
+                }
+                // Include the moc folder
+                if let Some(dir) = moc_products.cpp.parent() {
+                    self.cc_builder.include(dir);
+                }
+                self.cc_builder.file(moc_products.cpp.clone());
+                moc_products
+            })
+            .collect()
     }
 
     fn generate_cpp_files_from_cxxqt_bridges(
