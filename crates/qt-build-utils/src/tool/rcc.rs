@@ -66,7 +66,8 @@ impl QtToolRcc {
             .to_string_lossy()
             .replace('.', "_");
 
-        // The inputs are the qrc, every file it lists, the name, the arguments and the executable.
+        // The inputs are the qrc, every file it lists with its bytes and modification time (rcc writes the time into the
+        // resource), the name, the arguments and the executable.
         let stamp = PathBuf::from(format!("{}.key", output_path.display()));
         let read = |path: &Path| {
             std::fs::read(path)
@@ -81,6 +82,7 @@ impl QtToolRcc {
         for resource in self.list(input_path) {
             parts.push(resource.as_os_str().as_encoded_bytes().to_vec());
             parts.push(read(&resource));
+            parts.push(cache::mtime_identity(&resource));
         }
         parts.extend(
             self.custom_args
@@ -117,8 +119,7 @@ impl QtToolRcc {
             );
         }
 
-        // rcc's inputs are all part of the key, so the stamp has no further dependencies.
-        cache::record(&stamp, &key, &[]);
+        cache::record(&stamp, &key);
         self.initializer(output_path, &name)
     }
 

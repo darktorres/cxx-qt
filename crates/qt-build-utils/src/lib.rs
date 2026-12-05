@@ -19,7 +19,7 @@
 
 #![allow(clippy::too_many_arguments)]
 mod cache;
-pub use cache::{digest, exe_identity};
+pub use cache::{digest, exe_identity, mtime_identity, write_if_changed};
 
 mod cfg;
 pub use cfg::CfgGenerator;
@@ -367,14 +367,17 @@ impl QtBuild {
                         .unwrap_or_default()
                 })
                 .cloned();
-            let mut file = File::create(&qmldir_file_path).expect("Could not create qmldir file");
+            let mut qmldir = Vec::new();
             QmlDirBuilder::new(uri.clone())
                 .depends(depends)
                 .plugin(plugin_name, true)
                 .class_name(&plugin_class_name)
                 .type_info(plugin_type_info)
                 .qml_files(qml_type_files)
-                .write(&mut file)
+                .write(&mut qmldir)
+                .expect("Could not write qmldir file");
+            // rcc writes each listed file's modification time into the resource, so an unchanged qmldir keeps its time.
+            cache::write_if_changed(&qmldir_file_path, qmldir)
                 .expect("Could not write qmldir file");
         }
 
@@ -385,7 +388,7 @@ impl QtBuild {
         {
             let qml_module_dir_str = qml_module_dir.to_str().unwrap();
             let qml_uri_dirs_prefix = format!("/qt/qml/{qml_uri_dirs}");
-            let mut qrc = File::create(&qrc_path).expect("Could not create qrc file");
+            let mut qrc = Vec::new();
             QResources::new()
                 .resource({
                     let mut resource = QResource::new().prefix(qml_uri_dirs_prefix.clone()).file(
@@ -411,6 +414,7 @@ impl QtBuild {
                 })
                 .write(&mut qrc)
                 .expect("Could note write qrc file");
+            cache::write_if_changed(&qrc_path, qrc).expect("Could not write qrc file");
         }
 
         // photo-gallery (vendor/README.md): run qmltyperegistrar before qmlcachegen, which reads the

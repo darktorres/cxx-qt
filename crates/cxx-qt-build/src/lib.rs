@@ -1208,7 +1208,8 @@ extern "C" bool {init_fun}() {{
         );
 
         let init_file = dir::initializers(key).join("call-initializers.cpp");
-        utils::write_if_changed(&init_file, init_call).expect("Could not write initializers call file!");
+        utils::write_if_changed(&init_file, init_call)
+            .expect("Could not write initializers call file!");
 
         // Export the object file if requested, but always try to link the initializer in with whole-archive.
         //

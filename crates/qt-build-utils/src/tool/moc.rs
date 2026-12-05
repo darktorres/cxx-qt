@@ -3,7 +3,7 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::{cache, utils, QmlUri, QtInstallation, QtTool};
+use crate::{utils, QmlUri, QtInstallation, QtTool};
 
 use std::{
     path::{Path, PathBuf},
@@ -115,32 +115,9 @@ impl QtToolMoc {
             include_args.push(format!("-F{}", framework_path.display()));
         }
 
-        // moc's output depends on its input, the arguments, the executable, and every file moc reads: the headers it
-        // includes and any plugin metadata file. The last two are recorded in the stamp from moc's dependency file, and
-        // are compared on every build.
-        let stamp = PathBuf::from(format!("{}.key", output_path.display()));
-        let dep_path = PathBuf::from(format!("{}.d", output_path.display()));
-        let input_bytes = std::fs::read(input_path)
-            .unwrap_or_else(|error| panic!("Could not read {}: {error}", input_path.display()));
-        let mut parts: Vec<Vec<u8>> = vec![
-            b"moc".to_vec(),
-            input_bytes,
-            arguments
-                .uri
-                .as_ref()
-                .map(|uri| uri.as_dots().into_bytes())
-                .unwrap_or_default(),
-            cache::exe_identity(&self.executable),
-        ];
-        parts.extend(include_args.iter().map(|arg| arg.as_bytes().to_vec()));
-        let key = cache::digest(&parts);
-        if cache::is_fresh(&stamp, &key, &[&output_path, &metatypes_json_path]) {
-            return MocProducts {
-                cpp: output_path,
-                metatypes_json: metatypes_json_path,
-            };
-        }
-
+        // moc runs on every build and keeps no stamp. Its output depends on every header it reads, and a stamp would have
+        // to list them from moc's dependency file, which misses a header that a new file earlier in the search path would
+        // shadow. A run takes about 0.16 s per file, so the cost of always running is small.
         let mut cmd = Command::new(&self.executable);
 
         if let Some(uri) = arguments.uri {
@@ -151,10 +128,7 @@ impl QtToolMoc {
         cmd.arg(input_path.to_str().unwrap())
             .arg("-o")
             .arg(output_path.to_str().unwrap())
-            .arg("--output-json")
-            .arg("--output-dep-file")
-            .arg("--dep-file-path")
-            .arg(&dep_path);
+            .arg("--output-json");
         let cmd = cmd
             // Binaries should work without environment and this prevents
             // LD_LIBRARY_PATH from causing different Qt version clashes
@@ -170,10 +144,6 @@ impl QtToolMoc {
             );
         }
 
-        let dep_text = std::fs::read_to_string(&dep_path)
-            .unwrap_or_else(|error| panic!("Could not read {}: {error}", dep_path.display()));
-        let deps = cache::parse_dep_file(&dep_text);
-        cache::record(&stamp, &key, &deps);
         MocProducts {
             cpp: output_path,
             metatypes_json: metatypes_json_path,

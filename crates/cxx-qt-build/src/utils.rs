@@ -9,18 +9,9 @@
 
 use std::{ffi::OsStr, fs, path::Path};
 
-/// Writes `contents` to `path` only when the file does not already hold exactly these bytes.
-///
-/// A rewrite of identical bytes still moves the file's modification time. Build-cache tools that
-/// key a compile on its inputs' times then see an input written during the build, and refuse to
-/// cache the object. Leaving an unchanged file alone keeps its time.
-pub(crate) fn write_if_changed(path: &Path, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
-    let contents = contents.as_ref();
-    if fs::read(path).is_ok_and(|existing| existing == contents) {
-        return Ok(());
-    }
-    fs::write(path, contents)
-}
+// Writes only when the bytes differ, so an unchanged file keeps its modification time. The helper lives in qt-build-utils,
+// where the qrc and qmldir writes need it too.
+pub(crate) use qt_build_utils::write_if_changed;
 
 #[cfg(test)]
 mod write_if_changed_tests {

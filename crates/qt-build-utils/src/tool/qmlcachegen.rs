@@ -132,7 +132,7 @@ impl QtToolQmlCacheGen {
             );
         }
 
-        cache::record(&stamp, &key, &[]);
+        cache::record(&stamp, &key);
         QmlCacheProducts {
             qml_cache_path,
             qml_resource_path,
@@ -212,7 +212,7 @@ impl QtToolQmlCacheGen {
             );
         }
 
-        cache::record(&stamp, &key, &[]);
+        cache::record(&stamp, &key);
         qmlcachegen_loader
     }
 }
