@@ -18,6 +18,9 @@
 //! stabilized in the future. For now, prefer use [cxx-qt-build] directly.
 
 #![allow(clippy::too_many_arguments)]
+mod cache;
+pub use cache::{digest, exe_identity};
+
 mod cfg;
 pub use cfg::CfgGenerator;
 

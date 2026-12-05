@@ -3,7 +3,7 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::{utils, QmlUri, QtInstallation, QtTool};
+use crate::{cache, utils, QmlUri, QtInstallation, QtTool};
 use std::{
     path::{Path, PathBuf},
     process::Command,
@@ -84,6 +84,34 @@ impl QtToolQmlCacheGen {
                 .into_owned(),
         ];
 
+        // The inputs are the QML file, the `qmldir` and the qrc (`common_args` holds their paths at 1 and 3), the arguments and
+        // the executable. qmlcachegen's output for one file did not change when another file's content did (section 4.3).
+        let stamp = PathBuf::from(format!("{}.key", qml_cache_path.display()));
+        let read = |path: &Path| {
+            std::fs::read(path)
+                .unwrap_or_else(|error| panic!("Could not read {}: {error}", path.display()))
+        };
+        let mut parts: Vec<Vec<u8>> = vec![
+            b"qmlcachegen".to_vec(),
+            read(file.as_ref()),
+            read(Path::new(&common_args[1])),
+            read(Path::new(&common_args[3])),
+            cache::exe_identity(&self.executable),
+        ];
+        parts.extend(
+            common_args
+                .iter()
+                .chain(&specific_args)
+                .map(|arg| arg.as_bytes().to_vec()),
+        );
+        let key = cache::digest(&parts);
+        if cache::is_fresh(&stamp, &key, &[&qml_cache_path]) {
+            return QmlCacheProducts {
+                qml_cache_path,
+                qml_resource_path,
+            };
+        }
+
         let cmd = Command::new(&self.executable)
             .args(common_args.iter().chain(&specific_args))
             // Binaries should work without environment and this prevents
@@ -104,6 +132,7 @@ impl QtToolQmlCacheGen {
             );
         }
 
+        cache::record(&stamp, &key);
         QmlCacheProducts {
             qml_cache_path,
             qml_resource_path,
@@ -139,6 +168,31 @@ impl QtToolQmlCacheGen {
             qmlcachegen_loader.to_string_lossy().into_owned(),
         ];
 
+        // The loader lists the module's resources, so its inputs are the `qmldir` and the qrc (`common_args` holds their
+        // paths at 1 and 3), the resource paths and the arguments, and the executable.
+        let stamp = PathBuf::from(format!("{}.key", qmlcachegen_loader.display()));
+        let read = |path: &Path| {
+            std::fs::read(path)
+                .unwrap_or_else(|error| panic!("Could not read {}: {error}", path.display()))
+        };
+        let mut parts: Vec<Vec<u8>> = vec![
+            b"qmlcachegen-loader".to_vec(),
+            read(Path::new(&common_args[1])),
+            read(Path::new(&common_args[3])),
+            cache::exe_identity(&self.executable),
+        ];
+        parts.extend(
+            common_args
+                .iter()
+                .chain(&specific_args)
+                .chain(qml_resource_paths)
+                .map(|arg| arg.as_bytes().to_vec()),
+        );
+        let key = cache::digest(&parts);
+        if cache::is_fresh(&stamp, &key, &[&qmlcachegen_loader]) {
+            return qmlcachegen_loader;
+        }
+
         let cmd = Command::new(&self.executable)
             .args(
                 common_args
@@ -158,6 +212,7 @@ impl QtToolQmlCacheGen {
             );
         }
 
+        cache::record(&stamp, &key);
         qmlcachegen_loader
     }
 }

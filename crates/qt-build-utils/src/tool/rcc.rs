@@ -3,7 +3,7 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::{utils, Initializer, QtInstallation, QtTool};
+use crate::{cache, utils, Initializer, QtInstallation, QtTool};
 
 use semver::Version;
 use std::{
@@ -66,6 +66,32 @@ impl QtToolRcc {
             .to_string_lossy()
             .replace('.', "_");
 
+        // The inputs are the qrc, every file it lists, the name, the arguments and the executable.
+        let stamp = PathBuf::from(format!("{}.key", output_path.display()));
+        let read = |path: &Path| {
+            std::fs::read(path)
+                .unwrap_or_else(|error| panic!("Could not read {}: {error}", path.display()))
+        };
+        let mut parts: Vec<Vec<u8>> = vec![
+            b"rcc".to_vec(),
+            read(input_path),
+            name.as_bytes().to_vec(),
+            cache::exe_identity(&self.executable),
+        ];
+        for resource in self.list(input_path) {
+            parts.push(resource.as_os_str().as_encoded_bytes().to_vec());
+            parts.push(read(&resource));
+        }
+        parts.extend(
+            self.custom_args
+                .iter()
+                .map(|arg| arg.as_encoded_bytes().to_vec()),
+        );
+        let key = cache::digest(&parts);
+        if cache::is_fresh(&stamp, &key, &[&output_path]) {
+            return self.initializer(output_path, &name);
+        }
+
         let mut args = vec![
             OsString::from(input_path),
             OsString::from("-o"),
@@ -91,6 +117,12 @@ impl QtToolRcc {
             );
         }
 
+        cache::record(&stamp, &key);
+        self.initializer(output_path, &name)
+    }
+
+    /// The initializer of the resource file `output_path`, whose resource is named `name`.
+    fn initializer(&self, output_path: PathBuf, name: &str) -> Initializer {
         let qt_6_5 = Version::new(6, 5, 0);
         let init_header = if self.qt_version >= qt_6_5 {
             // With Qt6.5 the Q_INIT_RESOURCE macro is in the QtResource header
@@ -125,8 +157,9 @@ impl QtToolRcc {
             );
         }
 
+        // rcc writes CRLF line endings on Windows, so a path keeps a '\r' unless it is trimmed.
         String::from_utf8_lossy(&cmd_list.stdout)
-            .split_terminator('\n')
+            .lines()
             .map(PathBuf::from)
             .collect()
     }

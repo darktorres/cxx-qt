@@ -3,7 +3,7 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::{utils, QmlUri, QtInstallation, QtTool};
+use crate::{cache, utils, QmlUri, QtInstallation, QtTool};
 
 use std::{
     path::{Path, PathBuf},
@@ -115,6 +115,29 @@ impl QtToolMoc {
             include_args.push(format!("-F{}", framework_path.display()));
         }
 
+        // moc reads only its input file, so the input's bytes, the arguments and the executable are its inputs.
+        let stamp = PathBuf::from(format!("{}.key", output_path.display()));
+        let input_bytes = std::fs::read(input_path)
+            .unwrap_or_else(|error| panic!("Could not read {}: {error}", input_path.display()));
+        let mut parts: Vec<Vec<u8>> = vec![
+            b"moc".to_vec(),
+            input_bytes,
+            arguments
+                .uri
+                .as_ref()
+                .map(|uri| uri.as_dots().into_bytes())
+                .unwrap_or_default(),
+            cache::exe_identity(&self.executable),
+        ];
+        parts.extend(include_args.iter().map(|arg| arg.as_bytes().to_vec()));
+        let key = cache::digest(&parts);
+        if cache::is_fresh(&stamp, &key, &[&output_path, &metatypes_json_path]) {
+            return MocProducts {
+                cpp: output_path,
+                metatypes_json: metatypes_json_path,
+            };
+        }
+
         let mut cmd = Command::new(&self.executable);
 
         if let Some(uri) = arguments.uri {
@@ -141,6 +164,7 @@ impl QtToolMoc {
             );
         }
 
+        cache::record(&stamp, &key);
         MocProducts {
             cpp: output_path,
             metatypes_json: metatypes_json_path,

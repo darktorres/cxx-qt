@@ -21,6 +21,8 @@ pub(crate) mod dir;
 use dir::INCLUDE_VERB;
 
 mod dependencies;
+
+mod object_cache;
 use dependencies::{Dependency, Manifest};
 
 mod interface;
@@ -369,6 +371,9 @@ pub struct CxxQtBuilder {
     init_files: Vec<qt_build_utils::Initializer>,
     qt_modules: BTreeSet<String>,
     qml_module: Option<QmlModule>,
+    /// The files the crate generates or registers, which are compiled through the object cache. The files a user adds
+    /// with [CxxQtBuilder::cc_builder] are in `cc_builder`, and are compiled on every build.
+    sources: Vec<PathBuf>,
     cc_builder: cc::Build,
     include_prefix: String,
     crate_include_root: Option<String>,
@@ -415,6 +420,7 @@ impl CxxQtBuilder {
             init_files: vec![],
             qt_modules,
             qml_module: None,
+            sources: vec![],
             cc_builder: cc::Build::new(),
             include_prefix: crate_name(),
             crate_include_root: Some(String::new()),
@@ -830,7 +836,7 @@ impl CxxQtBuilder {
                 if let Some(dir) = moc_products.cpp.parent() {
                     self.cc_builder.include(dir);
                 }
-                self.cc_builder.file(moc_products.cpp.clone());
+                self.sources.push(moc_products.cpp.clone());
                 moc_products
             })
             .collect()
@@ -938,6 +944,7 @@ impl CxxQtBuilder {
             // but we cannot have separate builds until we can configure includes,
             // qt modules, files, cc_builder options etc in the QmlModule itself
             let cc_builder = &mut self.cc_builder;
+            let sources = &mut self.sources;
             qtbuild.cargo_link_libraries(cc_builder);
 
             let mut qml_metatypes_json: Vec<PathBuf> = moc_products
@@ -970,15 +977,14 @@ impl CxxQtBuilder {
                 qml_module.plugin_type,
             );
             if let Some(qmltyperegistrar) = qml_module_registration_files.qmltyperegistrar {
-                cc_builder.file(qmltyperegistrar);
+                sources.push(qmltyperegistrar);
             }
-            cc_builder
-                .file(qml_module_registration_files.plugin)
-                // In comparison to the other RCC files, we don't need to link this with whole-archive or
-                // anything like that.
-                // The plugin_init file already takes care of loading the resources associated with this
-                // RCC file.
-                .file(qml_module_registration_files.rcc);
+            // In comparison to the other RCC files, we don't need to link this with whole-archive or
+            // anything like that.
+            // The plugin_init file already takes care of loading the resources associated with this
+            // RCC file.
+            sources.push(qml_module_registration_files.plugin);
+            sources.push(qml_module_registration_files.rcc);
 
             // Add any include paths the qml module registration needs
             // this is most likely the moc folder for the plugin
@@ -986,9 +992,7 @@ impl CxxQtBuilder {
                 cc_builder.include(include_path);
             }
 
-            for qmlcachegen_file in qml_module_registration_files.qmlcachegen {
-                cc_builder.file(qmlcachegen_file);
-            }
+            sources.extend(qml_module_registration_files.qmlcachegen);
             // Set the appropriate compile-time definitions in the cc_builder
             if qml_module.plugin_type == PluginType::Static {
                 // This is required, as described here: https://doc.qt.io/qt-6/plugins-howto.html#creating-static-plugins
@@ -1172,18 +1176,17 @@ extern "C" bool {init_fun}() {{
         key: &str,
     ) {
         // Build the initializers themselves into the main library.
-        self.cc_builder
-            .file(
-                public_initializer
-                    .file
-                    .as_ref()
-                    .expect("Public initializer must have a file!"),
-            )
-            .files(
-                private_initializers
-                    .into_iter()
-                    .filter_map(|initializer| initializer.file.as_ref()),
-            );
+        self.sources.push(
+            public_initializer
+                .file
+                .clone()
+                .expect("Public initializer must have a file!"),
+        );
+        self.sources.extend(
+            private_initializers
+                .into_iter()
+                .filter_map(|initializer| initializer.file.clone()),
+        );
 
         // Build the initializer call into a separate library to be linked with whole-archive.
         // We can just use a plain cc::Build for this, as this doesn't use any non-standard
@@ -1374,7 +1377,7 @@ extern "C" bool {init_fun}() {{
 
         let moc_products = self.moc_cpp_files(&mut qtbuild);
         for cpp_file in self.cpp_files.iter().filter(|file| file.compile) {
-            self.cc_builder.file(&cpp_file.path);
+            self.sources.push(cpp_file.path.clone());
         }
 
         // Bridges for QML modules are handled separately because
@@ -1408,8 +1411,13 @@ extern "C" bool {init_fun}() {{
 
         // Only compile if we have added files to the builder
         // otherwise we end up with no static library but ask cargo to link to it which causes an error
-        if self.cc_builder.get_files().count() > 0 {
-            self.cc_builder.compile(&static_lib_name());
+        if self.cc_builder.get_files().count() > 0 || !self.sources.is_empty() {
+            // The archive is made from objects only, so it uses a builder without any files. The builder's own
+            // options (flags, defines, include directories) were applied to the objects when they were compiled.
+            let objects = object_cache::compile_objects(&self.cc_builder, &self.sources);
+            cc::Build::new()
+                .objects(objects)
+                .compile(&static_lib_name());
         }
 
         Interface {
