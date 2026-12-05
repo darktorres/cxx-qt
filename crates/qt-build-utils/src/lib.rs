@@ -19,7 +19,7 @@
 
 #![allow(clippy::too_many_arguments)]
 mod cache;
-pub use cache::{digest, exe_identity, mtime_identity, write_if_changed};
+pub use cache::{digest, exe_identity, mtime_identity, write_generated, write_if_changed};
 
 mod cfg;
 pub use cfg::CfgGenerator;
@@ -376,9 +376,9 @@ impl QtBuild {
                 .qml_files(qml_type_files)
                 .write(&mut qmldir)
                 .expect("Could not write qmldir file");
-            // rcc writes each listed file's modification time into the resource, so an unchanged qmldir keeps its time.
-            cache::write_if_changed(&qmldir_file_path, qmldir)
-                .expect("Could not write qmldir file");
+            // rcc writes each listed file's modification time into the resource, so the qmldir gets a fixed one, and a clean
+            // build embeds the same resource as an incremental build.
+            cache::write_generated(&qmldir_file_path, qmldir).expect("Could not write qmldir file");
         }
 
         // Generate .qrc file and run rcc on it

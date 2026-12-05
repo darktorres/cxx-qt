@@ -757,16 +757,66 @@ impl CxxQtBuilder {
         debug != "0" && debug != "false" || debug != "none"
     }
 
+    /// Adds `flag` when the compiler accepts it, as [cc::Build::flag_if_supported] does. cc's probe compiles a file into
+    /// OUT_DIR each time it runs, which rewrites `flag_check` on every build. The answer is kept under a key of the
+    /// compiler, its environment, its arguments and the flag, so a build that has asked before does not probe again.
+    fn flag_if_supported_cached(builder: &mut cc::Build, flag: &str) {
+        let tool = builder.get_compiler();
+        let mut parts: Vec<Vec<u8>> = vec![
+            b"cxx-qt-flag".to_vec(),
+            qt_build_utils::exe_identity(tool.path()),
+            flag.as_bytes().to_vec(),
+        ];
+        for (name, value) in tool.env() {
+            parts.push(name.as_encoded_bytes().to_vec());
+            parts.push(value.as_encoded_bytes().to_vec());
+        }
+        parts.extend(
+            tool.args()
+                .iter()
+                .map(|arg| arg.as_encoded_bytes().to_vec()),
+        );
+        let answer = dir::out()
+            .join("cxx-qt-flags")
+            .join(qt_build_utils::digest(&parts));
+        match std::fs::read_to_string(&answer).as_deref() {
+            Ok("supported") => {
+                builder.flag(flag);
+            }
+            Ok(_) => {}
+            Err(_) => match builder.is_flag_supported(flag) {
+                Ok(supported) => {
+                    std::fs::create_dir_all(answer.parent().expect("A flag answer has a folder"))
+                        .expect("Could not create the flag cache folder");
+                    std::fs::write(
+                        &answer,
+                        if supported {
+                            "supported"
+                        } else {
+                            "unsupported"
+                        },
+                    )
+                    .expect("Could not record a flag answer");
+                    if supported {
+                        builder.flag(flag);
+                    }
+                }
+                // The probe could not run, so the flag is left out, as flag_if_supported does.
+                Err(_) => {}
+            },
+        }
+    }
+
     fn setup_cc_builder(builder: &mut cc::Build, include_paths: &[impl AsRef<Path>]) {
         // Note, ensure our settings stay in sync across cxx-qt and cxx-qt-lib
         builder.cpp(true);
         builder.std("c++17");
         // MSVC
-        builder.flag_if_supported("/Zc:__cplusplus");
-        builder.flag_if_supported("/permissive-");
-        builder.flag_if_supported("/bigobj");
+        Self::flag_if_supported_cached(builder, "/Zc:__cplusplus");
+        Self::flag_if_supported_cached(builder, "/permissive-");
+        Self::flag_if_supported_cached(builder, "/bigobj");
         // MinGW requires big-obj otherwise debug builds fail
-        builder.flag_if_supported("-Wa,-mbig-obj");
+        Self::flag_if_supported_cached(builder, "-Wa,-mbig-obj");
 
         for include_path in include_paths {
             builder.include(include_path);
@@ -862,16 +912,18 @@ impl CxxQtBuilder {
     }
 
     fn export_object_file(
-        mut obj_builder: cc::Build,
+        obj_builder: cc::Build,
         file_path: impl AsRef<Path>,
         export_path: PathBuf,
     ) {
-        obj_builder.file(file_path.as_ref());
+        // The object comes from the object cache, so an unchanged source is not compiled again. Under a plain cargo
+        // build every QML module is exported this way, so this path runs on every build.
+        let obj_files =
+            object_cache::compile_objects(&obj_builder, &[file_path.as_ref().to_path_buf()]);
 
         // We only expect a single file, so destructure the vec.
         // If there's 0 or > 1 file, we panic in the `else` branch, because then the builder is
         // probably not correctly configured.
-        let obj_files = obj_builder.compile_intermediates();
         if let [obj_file] = &obj_files[..] {
             if let Some(directory) = export_path.parent() {
                 std::fs::create_dir_all(directory).unwrap_or_else(|_| {
@@ -1230,14 +1282,19 @@ extern "C" bool {init_fun}() {{
         // Rust static library, as the initializer is rather simple and shouldn't lead to issues with
         // duplicate symbols.
         // Note that for CMake builds we still need to export an object file to link to.
-        init_call_builder
-            .file(init_file)
+        // The object comes from the object cache, like the other generated sources, so an unchanged file is not compiled
+        // again. The archive holds only that object.
+        let objects =
+            object_cache::compile_objects(&init_call_builder, std::slice::from_ref(&init_file));
+        cc::Build::new()
+            .objects(objects)
             .link_lib_modifier("+whole-archive")
             .compile(&format!("cxx-qt-call-init-{key}"));
     }
 
     fn generate_qrc_files_from_resources(&mut self) {
-        let qrc_dir = dir::crate_target().join("qrc");
+        // Not under crate_target, which is cleared on every build, so an unchanged qrc keeps its time.
+        let qrc_dir = dir::out().join("cxx-qt-build").join("qrc");
         std::fs::create_dir_all(&qrc_dir)
             .expect("Failed to create directory for QRC generation: {qrc_dir}");
 
@@ -1247,10 +1304,11 @@ extern "C" bool {init_fun}() {{
             .enumerate()
             .map(|(index, resources)| {
                 let path = qrc_dir.join(format!("resources_{index}.qrc"));
-                let mut file =
-                    File::create(&path).expect("Failed to create .qrc file for Resources");
+                let mut qrc = Vec::new();
                 resources
-                    .write(&mut file)
+                    .write(&mut qrc)
+                    .expect("Failed to write .qrc file for Resources");
+                utils::write_if_changed(&path, qrc)
                     .expect("Failed to write .qrc file for Resources");
                 path
             });
@@ -1416,9 +1474,11 @@ extern "C" bool {init_fun}() {{
             // The archive is made from objects only, so it uses a builder without any files. The builder's own
             // options (flags, defines, include directories) were applied to the objects when they were compiled.
             let objects = object_cache::compile_objects(&self.cc_builder, &self.sources);
-            cc::Build::new()
-                .objects(objects)
-                .compile(&static_lib_name());
+            // The archive is made with cc_builder's archiver and flags, and its link lines use cc_builder's link
+            // modifiers, so options set in the cc_builder callback reach the library. create_archive compiles no
+            // files; the objects above already hold every file.
+            let library = self.cc_builder.create_archive(&static_lib_name(), &objects);
+            cc::emit_link_directives(&self.cc_builder, &library);
         }
 
         Interface {

@@ -8,7 +8,13 @@
 //! output depends on: the input's bytes, the arguments, and the tool's identity. The key is kept in a stamp file next to
 //! the outputs, and it is written only after the tool has succeeded, so a stamp never describes a failed run.
 
-use std::{collections::hash_map::DefaultHasher, fs, hash::Hasher, path::Path, time::UNIX_EPOCH};
+use std::{
+    collections::hash_map::DefaultHasher,
+    fs,
+    hash::Hasher,
+    path::Path,
+    time::{Duration, UNIX_EPOCH},
+};
 
 /// A 128-bit digest, as 32 hex digits, of `parts`. Each part is length-prefixed, so `["ab", "c"]` and `["a", "bc"]` differ.
 /// Two hashes with different seeds run over the same bytes, so one collision alone does not make two keys equal.
@@ -63,6 +69,21 @@ pub fn write_if_changed(path: &Path, contents: impl AsRef<[u8]>) -> std::io::Res
         return Ok(());
     }
     fs::write(path, contents)
+}
+
+/// The modification time of a generated file that rcc embeds, after 2000-01-01 UTC. A clean build then writes the same
+/// time as an incremental one, so the resource does not depend on when the file was made.
+pub const GENERATED_MTIME: Duration = Duration::from_secs(946_684_800);
+
+/// Writes a generated file that rcc embeds: as [write_if_changed], then sets its time to [GENERATED_MTIME].
+pub fn write_generated(path: &Path, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
+    write_if_changed(path, contents)?;
+    let time = UNIX_EPOCH + GENERATED_MTIME;
+    let file = fs::OpenOptions::new().write(true).open(path)?;
+    if file.metadata()?.modified()? != time {
+        file.set_modified(time)?;
+    }
+    Ok(())
 }
 
 /// Whether `stamp` holds `key` and every output exists, so the outputs are the ones `key` produced.
@@ -122,5 +143,24 @@ mod tests {
 
         assert_ne!(mtime_identity(&file), before);
         assert_eq!(fs::read_to_string(&file).unwrap(), "same bytes");
+    }
+
+    #[test]
+    fn a_generated_file_has_a_fixed_modification_time_and_keeps_it_when_unchanged() {
+        let dir =
+            std::env::temp_dir().join(format!("qt-build-utils-generated-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("qmldir");
+        let fixed = UNIX_EPOCH + GENERATED_MTIME;
+
+        write_generated(&file, "module a").unwrap();
+        assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), fixed);
+
+        write_generated(&file, "module a").unwrap();
+        assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), fixed);
+
+        write_generated(&file, "module b").unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "module b");
+        assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), fixed);
     }
 }
