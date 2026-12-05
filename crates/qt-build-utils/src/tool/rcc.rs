@@ -117,7 +117,8 @@ impl QtToolRcc {
             );
         }
 
-        cache::record(&stamp, &key);
+        // rcc's inputs are all part of the key, so the stamp has no further dependencies.
+        cache::record(&stamp, &key, &[]);
         self.initializer(output_path, &name)
     }
 

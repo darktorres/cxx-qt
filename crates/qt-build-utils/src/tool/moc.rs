@@ -115,8 +115,11 @@ impl QtToolMoc {
             include_args.push(format!("-F{}", framework_path.display()));
         }
 
-        // moc reads only its input file, so the input's bytes, the arguments and the executable are its inputs.
+        // moc's output depends on its input, the arguments, the executable, and every file moc reads: the headers it
+        // includes and any plugin metadata file. The last two are recorded in the stamp from moc's dependency file, and
+        // are compared on every build.
         let stamp = PathBuf::from(format!("{}.key", output_path.display()));
+        let dep_path = PathBuf::from(format!("{}.d", output_path.display()));
         let input_bytes = std::fs::read(input_path)
             .unwrap_or_else(|error| panic!("Could not read {}: {error}", input_path.display()));
         let mut parts: Vec<Vec<u8>> = vec![
@@ -148,7 +151,10 @@ impl QtToolMoc {
         cmd.arg(input_path.to_str().unwrap())
             .arg("-o")
             .arg(output_path.to_str().unwrap())
-            .arg("--output-json");
+            .arg("--output-json")
+            .arg("--output-dep-file")
+            .arg("--dep-file-path")
+            .arg(&dep_path);
         let cmd = cmd
             // Binaries should work without environment and this prevents
             // LD_LIBRARY_PATH from causing different Qt version clashes
@@ -164,7 +170,10 @@ impl QtToolMoc {
             );
         }
 
-        cache::record(&stamp, &key);
+        let dep_text = std::fs::read_to_string(&dep_path)
+            .unwrap_or_else(|error| panic!("Could not read {}: {error}", dep_path.display()));
+        let deps = cache::parse_dep_file(&dep_text);
+        cache::record(&stamp, &key, &deps);
         MocProducts {
             cpp: output_path,
             metatypes_json: metatypes_json_path,
