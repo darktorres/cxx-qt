@@ -313,6 +313,22 @@ fn qt_modules_import() -> Option<String> {
     env::var("CXX_QT_QT_MODULES").ok()
 }
 
+/// Makes an MSVC archive reproducible. `lib.exe` stamps each member with the build time, so the same objects give
+/// different archive bytes on every clean build, and kache keys the archive by those bytes. `/Brepro` removes the
+/// stamps. `llvm-lib` already writes identical archives and rejects the flag, so it is left alone.
+fn reproducible_archive(builder: &mut cc::Build) {
+    if !env::var("TARGET").is_ok_and(|target| target.ends_with("windows-msvc")) {
+        return;
+    }
+    let archiver = builder.get_archiver();
+    let is_lib_exe = Path::new(archiver.get_program())
+        .file_stem()
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("lib"));
+    if is_lib_exe {
+        builder.ar_flag("/Brepro");
+    }
+}
+
 fn static_lib_name() -> String {
     format!("{}-cxxqt-generated", crate_name())
 }
@@ -1286,10 +1302,12 @@ extern "C" bool {init_fun}() {{
         // again. The archive holds only that object.
         let objects =
             object_cache::compile_objects(&init_call_builder, std::slice::from_ref(&init_file));
-        cc::Build::new()
+        let mut init_archive = cc::Build::new();
+        init_archive
             .objects(objects)
-            .link_lib_modifier("+whole-archive")
-            .compile(&format!("cxx-qt-call-init-{key}"));
+            .link_lib_modifier("+whole-archive");
+        reproducible_archive(&mut init_archive);
+        init_archive.compile(&format!("cxx-qt-call-init-{key}"));
     }
 
     fn generate_qrc_files_from_resources(&mut self) {
@@ -1477,6 +1495,7 @@ extern "C" bool {init_fun}() {{
             // The archive is made with cc_builder's archiver and flags, and its link lines use cc_builder's link
             // modifiers, so options set in the cc_builder callback reach the library. create_archive compiles no
             // files; the objects above already hold every file.
+            reproducible_archive(&mut self.cc_builder);
             let library = self.cc_builder.create_archive(&static_lib_name(), &objects);
             cc::emit_link_directives(&self.cc_builder, &library);
         }
